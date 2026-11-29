@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -13,6 +14,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -37,6 +39,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     static final String HOME = "https://custom-bilipicks.cheerful508.workers.dev/tv";
     static final String SITE_HOST = "https://custom-bilipicks.cheerful508.workers.dev/";
+    static final String SITE_NAME = "custom-bilipicks.cheerful508.workers.dev"; // 域名本身；SITE_HOST 带 https:// 不能拿来跟 getHost() 比
     // 用安卓 UA 时 B 站嵌入播放器会退回 mp4 直链，CDN 返回 403；用电脑 UA 它会走 DASH，能正常播。
     // 末尾的 BiliPicksTV/版本号（versionCode）让页面知道自己在应用里、应用能做什么（比如 ≥2 能快进）。
     static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -48,6 +51,7 @@ public class MainActivity extends Activity {
     FrameLayout root;
     String startUrl = HOME;
     boolean offline;
+    boolean loginMode;  // 正在 B 站登录页扫码
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -73,6 +77,9 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(false);
         s.setTextZoom(100);                     // 不跟系统字体大小走，电视版自己按屏幕宽度定字号
 
+        CookieManager.getInstance().setAcceptCookie(true);
+        applyThirdParty();   // 播放器 iframe 带不带 B 站登录状态，由第三方 cookie 开关决定
+
         web.setWebViewClient(new Client(this));
         web.setWebChromeClient(new Chrome());
         web.addJavascriptInterface(new AppBridge(this), "BiliPicksApp");
@@ -86,7 +93,7 @@ public class MainActivity extends Activity {
     static boolean allowed(Uri u) {
         String host = u.getHost();
         if (host == null) return false;
-        if (host.equals(SITE_HOST) || host.endsWith("." + SITE_HOST)) return true;
+        if (host.equals(SITE_NAME) || host.endsWith("." + SITE_NAME)) return true;
         return "http".equals(u.getScheme()) && (host.startsWith("192.168.") || host.startsWith("10."));
     }
 
@@ -170,6 +177,70 @@ public class MainActivity extends Activity {
         web.dispatchKeyEvent(new KeyEvent(t, t + 30, KeyEvent.ACTION_UP, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, SYNTH_SCAN));
     }
 
+    // ---------- B 站登录 ----------
+    static final int OP_LOGIN = 1, OP_LOGOUT = 2, OP_TP_ON = 3, OP_TP_OFF = 4;
+
+    boolean biliCookieOn() { return getSharedPreferences("bili", 0).getBoolean("tp", false); }
+
+    void setBiliCookieOn(boolean on) {
+        getSharedPreferences("bili", 0).edit().putBoolean("tp", on).apply();
+        applyThirdParty();
+    }
+
+    void applyThirdParty() {
+        if (Build.VERSION.SDK_INT >= 21 && web != null) CookieManager.getInstance().setAcceptThirdPartyCookies(web, biliCookieOn());
+    }
+
+    static boolean biliHost(Uri u) {
+        String h = u.getHost();
+        return h != null && (h.equals("bilibili.com") || h.endsWith(".bilibili.com"));
+    }
+
+    static boolean biliLoggedInNow() {
+        String c = CookieManager.getInstance().getCookie("https://www.bilibili.com");
+        return c != null && c.contains("SESSDATA");
+    }
+
+    boolean loginSucceeded() {
+        if (!biliLoggedInNow()) return false;
+        loginMode = false;
+        setBiliCookieOn(true);
+        if (Build.VERSION.SDK_INT >= 21) CookieManager.getInstance().flush();
+        web.loadUrl(startUrl);
+        return true;
+    }
+
+    void doBili(int op) {
+        CookieManager cm = CookieManager.getInstance();
+        if (op == OP_LOGIN) {
+            loginMode = true;
+            setBiliCookieOn(true);
+            web.loadUrl("https://passport.bilibili.com/login");
+        } else if (op == OP_LOGOUT) {
+            if (Build.VERSION.SDK_INT >= 21) { cm.removeAllCookies(null); cm.flush(); } else { cm.removeAllCookie(); }
+        } else if (op == OP_TP_ON) {
+            setBiliCookieOn(true);
+        } else if (op == OP_TP_OFF) {
+            setBiliCookieOn(false);
+        }
+    }
+
+    static class BiliOp implements Runnable {
+        final MainActivity a; final int op;
+        BiliOp(MainActivity a, int op) { this.a = a; this.op = op; }
+        @Override public void run() { a.doBili(op); }
+    }
+
+    /** 沉浸式：隐藏系统栏（平板、投影仪的状态栏、导航栏） */
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && Build.VERSION.SDK_INT >= 19) {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
+
     // ---------- 应用内更新 ----------
     int versionCode() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception e) { return 0; }
@@ -205,6 +276,11 @@ public class MainActivity extends Activity {
         AppBridge(MainActivity a) { this.a = a; }
         @JavascriptInterface public int versionCode() { return a.versionCode(); }
         @JavascriptInterface public String versionName() { return a.versionName(); }
+        @JavascriptInterface public boolean biliLoggedIn() { return biliLoggedInNow(); }
+        @JavascriptInterface public boolean biliCookieEnabled() { return a.biliCookieOn(); }
+        @JavascriptInterface public void setBiliCookie(boolean on) { a.runOnUiThread(new BiliOp(a, on ? OP_TP_ON : OP_TP_OFF)); }
+        @JavascriptInterface public void biliLogin() { a.runOnUiThread(new BiliOp(a, OP_LOGIN)); }
+        @JavascriptInterface public void biliLogout() { a.runOnUiThread(new BiliOp(a, OP_LOGOUT)); }
         @JavascriptInterface public void update() {
             if (Updater.running) return;
             Updater.running = true;
@@ -219,7 +295,18 @@ public class MainActivity extends Activity {
 
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
             // 播放器里的「去 B 站看」「相关推荐」之类都拦下，不离开 BiliPicks
-            return req.isForMainFrame() && !allowed(req.getUrl());
+            if (!req.isForMainFrame()) return false;
+            Uri u = req.getUrl();
+            if (a.loginMode) {              // 登录期间放行 B 站自己的页面；登录成功立刻回到电视版
+                if (a.loginSucceeded()) return true;
+                return !biliHost(u) && !allowed(u);
+            }
+            return !allowed(u);
+        }
+
+        @Override public void onPageFinished(WebView v, String url) {
+            if (!a.loginMode || url == null) return;
+            if (allowed(Uri.parse(url))) a.loginMode = false; else a.loginSucceeded();
         }
 
         @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {

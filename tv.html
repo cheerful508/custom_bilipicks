@@ -179,6 +179,14 @@ canvas.bp-confetti{top:0;left:0;right:0;bottom:0}
 body .bp-card{zoom:var(--mz,1)}
 body .bp-ex-card{width:680px;max-width:calc(100% / var(--mz,1));max-height:calc((100vh - 32px) / var(--mz,1))}
 body .bp-cheer{width:380px;max-width:calc(100% / var(--mz,1))}
+/* 播放完毕盖板：盖住 B 站播放器结束时的推荐 */
+.endcard{position:absolute;top:0;left:0;right:0;bottom:0;z-index:1;background:radial-gradient(50rem 26rem at 80% 0,rgba(47,134,224,.22),transparent 70%),#0b1220;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.endcard b{font-size:2.2rem;font-weight:800}
+.endcard p{margin-top:.8rem;color:#c3cede;font-size:1.15rem}
+.endcard .eh{color:#8d9bb1;font-size:.95rem}
+.endcard .eb{margin-top:1.6rem}
+.endcard button{pointer-events:auto;margin:0 .6rem;padding:.9rem 1.8rem;border-radius:3rem;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.35);color:#fff;font:inherit;font-size:1.2rem;font-weight:800;cursor:pointer}
+body:not(.touch) .endcard .eb{display:none}
 </style>
 </head>
 <body>
@@ -211,6 +219,7 @@ body .bp-cheer{width:380px;max-width:calc(100% / var(--mz,1))}
   </div>
   <button type="button" class="p-wake" id="p-wake">☰ 菜单</button>
   <div class="paused">已暂停，按 OK 继续</div>
+  <div class="endcard" id="p-end" hidden><b id="p-end-t">播放完毕</b><p id="p-end-s"></p><p class="eh">◀ 重播　▶ / OK 下一条　返回键回到上一页</p><div class="eb"><button type="button" data-p="replay">↻ 重播</button><button type="button" data-p="endnext" id="p-end-next">下一条 ▶</button></div></div>
   <div class="strip" id="strip"><div class="sec-h"><span class="dot"></span><span id="strip-name"></span><small id="strip-count"></small><button type="button" data-p="closeStrip">收起 ✕</button></div><div class="row"><div class="track" id="strip-track"></div></div></div>
 </section>
 <section class="panel" id="panel" hidden></section>
@@ -224,6 +233,9 @@ body .bp-cheer{width:380px;max-width:calc(100% / var(--mz,1))}
 // ---------- 工具 ----------
 var $ = function (s, el) { return (el || document).querySelector(s); };
 var esc = BP.esc;
+// 本设备的播放偏好（不跟档案走，也不会被「发布」带到别的设备）
+function pref(k, d) { var v = BP.jget('bpdev-' + k, null); return v == null ? d : !!v; }
+function setPref(k, v) { BP.jset('bpdev-' + k, !!v); }
 var nativeFocus = window.focus;   // 下面有个全局变量也叫 focus，会盖掉 window.focus，先存一份
 var TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 if (TOUCH) { document.documentElement.className += ' touch'; document.body.className += ' touch'; }
@@ -254,7 +266,7 @@ var who = function (v) { return v.orig || v.channel; };
 var coverUrl = function (v) { return v.cover ? v.cover.replace(/@[^/]*$/, '') + '@480w_270h_1c.webp' : ''; };
 function embedUrl(v) {
   var p = v.page > 1 ? '&p=' + v.page : '';
-  return 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(v.id) + p + '&high_quality=1&danmaku=0&autoplay=1&as_wide=1';
+  return 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(v.id) + p + '&high_quality=1&danmaku=' + (pref('danmaku', false) ? 1 : 0) + '&autoplay=1&as_wide=1';
 }
 var toastTimer;
 function toast(msg, ms) {
@@ -441,7 +453,7 @@ function forceSync() {
     }},
     {label: '取消', primary: true}]});
 }
-function openSettings() {
+function openSettings(keep) {
   var p = BP.profile(), items = [];
   BP.profiles().forEach(function (o) {
     if (o.id === p.id) return;
@@ -451,11 +463,34 @@ function openSettings() {
     act: function () { BP.updateProfile(p.id, {sound: p.sound === false}); if (BP.profile().sound !== false) BP.sound('ok'); openSettings(); }});
   items.push({html: '<span class="pav">🎮</span><span class="px"><b>遥控器 ◀ ▶：' + (seekMode() ? '快退 / 快进' : '上一条 / 下一条') + '</b><small>点一下切换。快退/快进模式下，换视频和标记看完用屏幕按钮</small></span>',
     act: function () { setRemoteMode(seekMode() ? 'switch' : 'seek'); openSettings(); }});
+  function prefItem(icon, name, key, def, small) {
+    var on = pref(key, def);
+    return {html: '<span class="pav">' + icon + '</span><span class="px"><b>' + name + '：' + (on ? '开' : '关') + '</b><small>' + small + '</small></span>',
+      act: function () { setPref(key, !on); openSettings(PN ? PN.idx : 0); }};
+  }
+  items.push(prefItem('💬', '弹幕', 'danmaku', false, '默认关闭，下一条视频起生效。登录后 B 站账号里自己的弹幕设置也可能起作用'));
+  items.push(prefItem('🚫', '播完隐藏 B 站推荐', 'hiderec', true, '开：播完立刻换成自己的结束页，不显示 B 站推荐的视频。多集合集无法判断结束，推荐仍会出现'));
+  items.push(prefItem('🖥️', '沉浸播放', 'immersive', true, '开：打开视频后标题和按钮自动隐藏，画面铺满。触屏点右侧「☰ 菜单」唤出'));
+  var app = window.BiliPicksApp, hasBili = app && typeof app.biliLoggedIn === 'function';
+  if (hasBili) {
+    var li = app.biliLoggedIn(), tp = app.biliCookieEnabled();
+    items.push({html: '<span class="pav">👤</span><span class="px"><b>B 站账号：' + (li ? '已登录' : '未登录') + '</b><small>' + (li ? '点一下退出登录' : '点一下，用手机 B 站 App 扫码登录，扫完会自动回来') + '</small></span>',
+      act: function () {
+        if (li) BP.cheer({icon: '👤', title: '退出 B 站登录？', confetti: false, buttons: [
+          {label: '退出登录', onClick: function () { app.biliLogout(); toast('已退出登录'); setTimeout(function () { openSettings(PN ? PN.idx : 0); }, 500); }},
+          {label: '取消', primary: true}]});
+        else { toast('正在打开 B 站登录页…', 4000); setTimeout(function () { app.biliLogin(); }, 600); }
+      }});
+    items.push({html: '<span class="pav">🔑</span><span class="px"><b>播放器使用登录状态：' + (tp ? '开' : '关') + '</b><small>开：带着账号播放；关：以游客身份播放。登录成功后会自动打开</small></span>',
+      act: function () { app.setBiliCookie(!tp); setTimeout(function () { openSettings(PN ? PN.idx : 0); }, 400); }});
+  } else {
+    items.push({html: '<span class="pav">👤</span><span class="px"><b>B 站账号</b><small>要更新到新版安卓 App 才能在这里登录</small></span>', act: function () { toast('需要更新到新版安卓 App 才能登录 B 站', 3000); }});
+  }
   items.push({html: '<span class="pav">✏️</span><span class="px"><b>打开编辑器</b><small>改路线、视频、探究题、奖励（可能需要家长口令）</small></span>', act: function () { location.href = 'editor.html'; }});
   items.push({html: '<span class="pav">🔄</span><span class="px"><b>刷新页面</b><small>在编辑器里改完内容后，回来点这里</small></span>', act: function () { location.reload(); }});
   items.push({html: '<span class="pav">⬇️</span><span class="px"><b>强制同步最新发布数据</b><small>这台设备一直看不到别处发布的改动时用，会覆盖本机未发布的内容</small></span>', act: forceSync});
   items.push({html: '<span class="pav">🖥️</span><span class="px"><b>切到网页版</b><small>完整功能：路线、频道榜、动手任务</small></span>', act: function () { location.href = 'index.html'; }});
-  openPanel({title: '设置 · ' + p.name, closable: true, items: items});
+  openPanel({title: '设置 · ' + p.name, closable: true, items: items, idx: keep || 0});
 }
 function openMe() {
   var g = BP.game(), lv = BP.level(g.earned), bal = g.earned - g.spent, c = BP.getCustom();
@@ -729,7 +764,7 @@ function play(list, idx, name, isPath, pathIdx) {
 }
 function showVideo(delay) {
   var v = P.list[P.idx], st = stageOf(v), pi = curTrack().pathInfo[v.id];
-  P.elapsed = 0; P.paused = false; P.marked = false;
+  P.elapsed = 0; P.paused = false; P.marked = false; P.ended = false; $('#p-end').hidden = true;
   $('#player').classList.remove('is-paused');
   var pill = $('#p-pill');
   if (P.path && st) { pill.textContent = st.icon + ' 第 ' + st.no + ' 关 · 第 ' + pi.step + ' 步'; pill.style.setProperty('--h', st.hue); }
@@ -738,7 +773,7 @@ function showVideo(delay) {
   $('#p-who').textContent = (P.path && pi ? v.title + ' · ' : '') + who(v) + (v.orig ? '（搬运）' : '') + ' · ' + lenLabel(v) + (isDone(v.id) ? ' · ✓ 看过' : '');
   $('#p-pos').textContent = (P.idx + 1) + ' / ' + P.list.length;
   paintDoneBtn();
-  wake(5000);
+  if (pref('immersive', true)) { clearTimeout(quietTimer); $('#player').classList.add('quiet'); } else wake(5000);   // 沉浸：标题和按钮不打扰
   var box = $('#player');
   var old = box.querySelector('iframe');
   if (old) old.remove();
@@ -765,6 +800,7 @@ function stopPlayer() {
   var f = $('#player iframe');
   if (f) f.remove();
   $('#player').hidden = true;
+  var pe = $('#p-end'); if (pe) pe.hidden = true;
   P = null;
 }
 // 播放器在 B 站的 iframe 里，看不到真实进度，只能按时间估：看了七成记为看完
@@ -778,16 +814,29 @@ function secTick() {
   P.elapsed++;
   if (!v.duration) return;
   if (!P.marked && !isDone(v.id) && P.elapsed >= v.duration * 0.7) { P.marked = true; markDone(v); paintDoneBtn(); }
-  if (isSeries(v) || P.elapsed < v.duration + 8) return;
+  if (isSeries(v) || P.elapsed < v.duration + (pref('hiderec', true) ? 3 : 8)) return;
   var nx = P.list[P.idx + 1];
-  if (!nx) { P.paused = true; toast('这个列表看完了，返回回首页', 6000); return; }
+  if (!nx) { endCard('这个列表看完了', '看完啦，休息一下'); return; }
   if (P.path && stageOf(nx) !== stageOf(v)) {
-    P.paused = true;
-    toast('🎉 第 ' + stageOf(v).no + ' 关看完了！休息一下，做做这一关的动手任务', 8000);
+    endCard('🎉 第 ' + stageOf(v).no + ' 关看完了！', '休息一下，做做这一关的动手任务');
     return;
   }
   go(1);
 }
+// 播完：把 B 站播放器整个拆掉，换成自己的结束页，这样就看不到它结束时推荐的视频
+function endCard(t, s) {
+  P.paused = true;
+  if (!pref('hiderec', true)) { toast(t + '，' + s, 6000); return; }
+  clearTimeout(mountTimer);
+  var f = $('#player iframe'); if (f) f.remove();
+  P.ended = true;
+  $('#p-end-t').textContent = t; $('#p-end-s').textContent = s || '';
+  $('#p-end-next').hidden = !P.list[P.idx + 1];
+  $('#p-end').hidden = false;
+  focusParent();
+  wake(5000);
+}
+function endNext() { if (P.list[P.idx + 1]) go(1); else leavePlayer(); }
 function go(d) {
   var i = P.idx + d;
   if (i < 0) { toast('已经是第一条了'); return; }
@@ -860,6 +909,14 @@ function playerKey(k) {
     else if (k === 'right') stripFocus(strip.c + 1);
     else if (k === 'ok') pickStrip();
     else if (k === 'up' || k === 'back' || k === 'menu') { closeStrip(); wake(); }
+    return;
+  }
+  if (P.ended) {
+    if (k === 'left' || k === 'prev') showVideo(0);
+    else if (k === 'right' || k === 'next' || k === 'ok' || k === 'playpause') endNext();
+    else if (k === 'down' || k === 'menu') openStrip();
+    else if (k === 'up') toggleDone();
+    else if (k === 'back') leavePlayer();
     return;
   }
   if (seekMode() && (k === 'left' || k === 'right')) {   // 让播放器 iframe 保持焦点，并把信号交给安卓原生壳注入真实方向键
@@ -967,6 +1024,8 @@ $('#player').addEventListener('click', function (e) {
   else if (a === 'explore') openVideoExplore(P.list[P.idx]);
   else if (a === 'closeStrip') { closeStrip(); wake(); }
   else if (a === 'mode') setRemoteMode(seekMode() ? 'switch' : 'seek');
+  else if (a === 'replay') showVideo(0);
+  else if (a === 'endnext') endNext();
 });
 
 // ---------- 启动 ----------
