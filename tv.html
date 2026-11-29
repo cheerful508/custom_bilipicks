@@ -188,13 +188,11 @@ body .bp-cheer{width:380px;max-width:calc(100% / var(--mz,1))}
 .endcard .eb{margin-top:1.6rem}
 .endcard button{pointer-events:auto;margin:0 .6rem;padding:.9rem 1.8rem;border-radius:3rem;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.35);color:#fff;font:inherit;font-size:1.2rem;font-weight:800;cursor:pointer}
 body:not(.touch) .endcard .eb{display:none}
-/* 隐藏 B 站播放器自带的进度条/标题栏：把 iframe 上下各撑出屏幕外一截，控制条就在屏幕外 */
-.player{overflow:hidden}
-.player.clipui iframe{top:-56px;height:calc(100% + 120px)}
-/* 隐藏状态下覆盖层里的按钮不再拦截点击（会挡住播放器的画质菜单） */
+/* 隐藏状态下覆盖层里的按钮不再拦截点击 */
 .player.quiet .tbtns button{pointer-events:none}
-/* 唤出菜单的小按钮挪到左边，不挡右下角的画质菜单 */
-.p-wake{right:auto;left:0;border-radius:0 1.3rem 1.3rem 0}
+/* 选集条收起时彻底隐藏，不会在屏幕底部露出来 */
+.strip{visibility:hidden;transition:transform .3s ease,visibility 0s linear .3s}
+.strip.open{visibility:visible;transition:transform .3s ease,visibility 0s}
 </style>
 </head>
 <body>
@@ -221,7 +219,7 @@ body:not(.touch) .endcard .eb{display:none}
       <button type="button" data-p="done" id="pb-done">✓ 看完了</button>
       <button type="button" data-p="list">选集</button>
       <button type="button" data-p="explore">🔬 乐探究</button>
-      <button type="button" data-p="ctl">🎛 控制条</button>
+      <button type="button" data-p="fs">⛶ 全屏</button>
       <button type="button" data-p="mode" id="pb-mode"></button>
     </div>
     <div class="keys" id="keys"></div>
@@ -480,7 +478,6 @@ function openSettings(keep) {
   items.push(prefItem('💬', '弹幕', 'danmaku', false, '默认关闭，下一条视频起生效。登录后 B 站账号里自己的弹幕设置也可能起作用'));
   items.push(prefItem('🚫', '播完隐藏 B 站推荐', 'hiderec', true, '开：播完立刻换成自己的结束页，不显示 B 站推荐的视频。多集合集无法判断结束，推荐仍会出现'));
   items.push(prefItem('🖥️', '沉浸播放', 'immersive', true, '开：打开视频后标题和按钮自动隐藏，画面铺满。触屏点右侧「☰ 菜单」唤出'));
-  items.push(prefItem('🎛', '隐藏播放器进度条', 'hidectl', true, '开：把 B 站播放器自带的进度条、标题栏挪到屏幕外。要切画质时点左边 ☰ 菜单里的「🎛 控制条」临时调出来'));
   var app = window.BiliPicksApp, hasBili = app && typeof app.biliLoggedIn === 'function';
   if (hasBili) {
     var li = app.biliLoggedIn(), tp = app.biliCookieEnabled();
@@ -774,7 +771,7 @@ function play(list, idx, name, isPath, pathIdx) {
 }
 function showVideo(delay) {
   var v = P.list[P.idx], st = stageOf(v), pi = curTrack().pathInfo[v.id];
-  P.elapsed = 0; P.paused = false; P.marked = false; P.ended = false; $('#p-end').hidden = true; $('#player').classList.toggle('clipui', pref('hidectl', true));
+  P.elapsed = 0; P.paused = false; P.marked = false; P.ended = false; P.hold = false; $('#p-end').hidden = true;
   $('#player').classList.remove('is-paused');
   var pill = $('#p-pill');
   if (P.path && st) { pill.textContent = st.icon + ' 第 ' + st.no + ' 关 · 第 ' + pi.step + ' 步'; pill.style.setProperty('--h', st.hue); }
@@ -819,7 +816,7 @@ function secTick() {
     var fr = $('#player iframe');
     if (fr && document.activeElement !== fr) { try { fr.focus(); } catch (e) {} }
   }
-  if (!P || P.paused || document.hidden || modalOpen()) return;
+  if (!P || P.paused || P.hold || document.hidden || modalOpen()) return;
   var v = P.list[P.idx];
   P.elapsed++;
   if (!v.duration) return;
@@ -846,10 +843,14 @@ function endCard(t, s) {
   focusParent();
   wake(5000);
 }
-function toggleCtl() {
-  var pl = $('#player'), hidden = pl.classList.toggle('clipui');
-  if (!hidden) { clearTimeout(quietTimer); pl.classList.add('quiet'); toast('已调出播放器控制条，可以切换画质了。选好后点左边的 ☰ 菜单 →「🎛 控制条」再收起', 5000); }
-  else toast('控制条已收起', 1500);
+// 全屏：让安卓壳往播放器里按一下 F（B 站播放器自己的全屏快捷键），进入只有画面的全屏；返回键退出全屏
+function goFullscreen() {
+  var app = window.BiliPicksApp;
+  if (app && typeof app.fullscreen === 'function') {
+    $('#player').classList.add('quiet'); clearTimeout(quietTimer);
+    focusPlayerFrame();
+    setTimeout(function () { app.fullscreen(); }, 150);
+  } else toast('要更新到新版安卓 App 才能用全屏；也可以点播放器右下角自己的全屏按钮', 3500);
 }
 function endNext() { if (P.list[P.idx + 1]) go(1); else leavePlayer(); }
 function go(d) {
@@ -944,11 +945,11 @@ function playerKey(k) {
   if (k === 'up') { toggleDone(); return; }
   if (k === 'explore') { openVideoExplore(P.list[P.idx]); return; }
   if (k === 'ok' || k === 'playpause') {
-    P.paused = !P.paused;
-    $('#player').classList.toggle('is-paused', P.paused);
-    wake();
-    toast('请用播放器自己的按钮暂停');
-    return;
+    // 往播放器里按一下空格（B 站播放器自己的暂停 / 继续键）；同时暂停页面里估算播放进度的计时
+    if (!window.BiliPicksApp) { toast('请用播放器自己的按钮暂停'); return; }
+    P.hold = !P.hold;
+    focusPlayerFrame();
+    return 'space';
   }
   if (k === 'back') { leavePlayer(); return; }
   wake();
@@ -1045,7 +1046,7 @@ $('#player').addEventListener('click', function (e) {
   else if (a === 'mode') setRemoteMode(seekMode() ? 'switch' : 'seek');
   else if (a === 'replay') showVideo(0);
   else if (a === 'endnext') endNext();
-  else if (a === 'ctl') toggleCtl();
+  else if (a === 'fs') goFullscreen();
 });
 
 // ---------- 启动 ----------
