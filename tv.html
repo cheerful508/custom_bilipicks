@@ -180,6 +180,7 @@ body .bp-card{zoom:var(--mz,1)}
 body .bp-ex-card{width:680px;max-width:calc(100% / var(--mz,1));max-height:calc((100vh - 32px) / var(--mz,1))}
 body .bp-cheer{width:380px;max-width:calc(100% / var(--mz,1))}
 /* 播放完毕盖板：盖住 B 站播放器结束时的推荐 */
+.player.quiet .tbtns button{pointer-events:none}
 .endcard{position:absolute;top:0;left:0;right:0;bottom:0;z-index:1;background:radial-gradient(50rem 26rem at 80% 0,rgba(47,134,224,.22),transparent 70%),#0b1220;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
 .endcard b{font-size:2.2rem;font-weight:800}
 .endcard p{margin-top:.8rem;color:#c3cede;font-size:1.15rem}
@@ -187,6 +188,13 @@ body .bp-cheer{width:380px;max-width:calc(100% / var(--mz,1))}
 .endcard .eb{margin-top:1.6rem}
 .endcard button{pointer-events:auto;margin:0 .6rem;padding:.9rem 1.8rem;border-radius:3rem;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.35);color:#fff;font:inherit;font-size:1.2rem;font-weight:800;cursor:pointer}
 body:not(.touch) .endcard .eb{display:none}
+/* 隐藏 B 站播放器自带的进度条/标题栏：把 iframe 上下各撑出屏幕外一截，控制条就在屏幕外 */
+.player{overflow:hidden}
+.player.clipui iframe{top:-56px;height:calc(100% + 120px)}
+/* 隐藏状态下覆盖层里的按钮不再拦截点击（会挡住播放器的画质菜单） */
+.player.quiet .tbtns button{pointer-events:none}
+/* 唤出菜单的小按钮挪到左边，不挡右下角的画质菜单 */
+.p-wake{right:auto;left:0;border-radius:0 1.3rem 1.3rem 0}
 </style>
 </head>
 <body>
@@ -213,6 +221,7 @@ body:not(.touch) .endcard .eb{display:none}
       <button type="button" data-p="done" id="pb-done">✓ 看完了</button>
       <button type="button" data-p="list">选集</button>
       <button type="button" data-p="explore">🔬 乐探究</button>
+      <button type="button" data-p="ctl">🎛 控制条</button>
       <button type="button" data-p="mode" id="pb-mode"></button>
     </div>
     <div class="keys" id="keys"></div>
@@ -471,6 +480,7 @@ function openSettings(keep) {
   items.push(prefItem('💬', '弹幕', 'danmaku', false, '默认关闭，下一条视频起生效。登录后 B 站账号里自己的弹幕设置也可能起作用'));
   items.push(prefItem('🚫', '播完隐藏 B 站推荐', 'hiderec', true, '开：播完立刻换成自己的结束页，不显示 B 站推荐的视频。多集合集无法判断结束，推荐仍会出现'));
   items.push(prefItem('🖥️', '沉浸播放', 'immersive', true, '开：打开视频后标题和按钮自动隐藏，画面铺满。触屏点右侧「☰ 菜单」唤出'));
+  items.push(prefItem('🎛', '隐藏播放器进度条', 'hidectl', true, '开：把 B 站播放器自带的进度条、标题栏挪到屏幕外。要切画质时点左边 ☰ 菜单里的「🎛 控制条」临时调出来'));
   var app = window.BiliPicksApp, hasBili = app && typeof app.biliLoggedIn === 'function';
   if (hasBili) {
     var li = app.biliLoggedIn(), tp = app.biliCookieEnabled();
@@ -764,7 +774,7 @@ function play(list, idx, name, isPath, pathIdx) {
 }
 function showVideo(delay) {
   var v = P.list[P.idx], st = stageOf(v), pi = curTrack().pathInfo[v.id];
-  P.elapsed = 0; P.paused = false; P.marked = false; P.ended = false; $('#p-end').hidden = true;
+  P.elapsed = 0; P.paused = false; P.marked = false; P.ended = false; $('#p-end').hidden = true; $('#player').classList.toggle('clipui', pref('hidectl', true));
   $('#player').classList.remove('is-paused');
   var pill = $('#p-pill');
   if (P.path && st) { pill.textContent = st.icon + ' 第 ' + st.no + ' 关 · 第 ' + pi.step + ' 步'; pill.style.setProperty('--h', st.hue); }
@@ -805,7 +815,7 @@ function stopPlayer() {
 }
 // 播放器在 B 站的 iframe 里，看不到真实进度，只能按时间估：看了七成记为看完
 function secTick() {
-  if (P && seekMode() && !strip.open && !modalOpen() && !PN) {   // 弹窗、点按钮之后，把焦点还给播放器，遥控器 ◀ ▶ 才继续能快进
+  if (P && seekMode() && !strip.open && !modalOpen() && !PN && Date.now() - iframeTouched > 20000) {   // 弹窗、点按钮之后，把焦点还给播放器，遥控器 ◀ ▶ 才继续能快进
     var fr = $('#player iframe');
     if (fr && document.activeElement !== fr) { try { fr.focus(); } catch (e) {} }
   }
@@ -835,6 +845,11 @@ function endCard(t, s) {
   $('#p-end').hidden = false;
   focusParent();
   wake(5000);
+}
+function toggleCtl() {
+  var pl = $('#player'), hidden = pl.classList.toggle('clipui');
+  if (!hidden) { clearTimeout(quietTimer); pl.classList.add('quiet'); toast('已调出播放器控制条，可以切换画质了。选好后点左边的 ☰ 菜单 →「🎛 控制条」再收起', 5000); }
+  else toast('控制条已收起', 1500);
 }
 function endNext() { if (P.list[P.idx + 1]) go(1); else leavePlayer(); }
 function go(d) {
@@ -958,7 +973,10 @@ function focusVideo(v) {
 // ---------- 按键 ----------
 window.tvKey = function (k) {
   if (!D) return k === 'back' ? 'exit' : '';
-  if (modalOpen()) return '';
+  if (modalOpen()) {
+    if (k === 'back') { closeTopModal(); return ''; }   // 返回键关掉乐探究 / 庆祝弹窗
+    return 'none';                                      // 其他键交还给网页（方向键移动焦点、OK 点按钮）
+  }
   var r = PN ? panelKey(k) : P ? playerKey(k) : homeKey(k);
   return r || '';
 };
@@ -981,7 +999,8 @@ document.addEventListener('keydown', function (e) {
   e.preventDefault();
   window.tvKey(k);
 });
-window.addEventListener('blur', function () { if (P && seekMode()) return; setTimeout(function () { try { nativeFocus.call(window); } catch (e) {} }, 0); });
+var iframeTouched = 0;   // 最近一次焦点进入播放器（用户点了播放器）的时间；这期间不去抢焦点，否则 B 站的画质菜单会被关掉
+window.addEventListener('blur', function () { iframeTouched = Date.now(); if (P && (seekMode() || TOUCH)) return; setTimeout(function () { try { nativeFocus.call(window); } catch (e) {} }, 0); });
 // 记住最后一次是用遥控器/键盘还是手指：遥控器才显示放大的焦点框
 document.addEventListener('keydown', function () { document.body.classList.add('kb'); }, true);
 document.addEventListener('touchstart', function () { document.body.classList.remove('kb'); }, true);
@@ -1026,6 +1045,7 @@ $('#player').addEventListener('click', function (e) {
   else if (a === 'mode') setRemoteMode(seekMode() ? 'switch' : 'seek');
   else if (a === 'replay') showVideo(0);
   else if (a === 'endnext') endNext();
+  else if (a === 'ctl') toggleCtl();
 });
 
 // ---------- 启动 ----------
