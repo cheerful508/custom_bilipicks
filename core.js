@@ -752,7 +752,10 @@ BP.syncFromPublished = function () {
   function applyItems(items) {
     var n = 0;
     try {
+      // 「当前是谁」「遥控器模式」是这台设备自己的状态，不跟着发布数据走，否则同步后会被换成发布时的身份
+      var KEEP = {'bp2-current': true, 'bp2-remote': true};
       for (var k in items) {
+        if (KEEP[k]) continue;
         if (k.indexOf('bp2-') === 0 && typeof items[k] === 'string') { localStorage.setItem(k, items[k]); n++; }
       }
     } catch (e) { return {ok: false, msg: '写入失败：' + e.message}; }
